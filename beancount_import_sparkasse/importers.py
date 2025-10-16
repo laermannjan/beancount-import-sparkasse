@@ -188,6 +188,72 @@ class SparkasseCSVCAMTImporter(BaseImporter):
             return f"{match.group(1)}.camt.csv"
         return None
 
+    def cmp(self, entry1: Directive, entry2: Directive) -> bool:
+        """Compare two entries to determine if they are duplicates.
+
+        For Sparkasse transactions, we consider entries duplicates if they have:
+        - Same date
+        - Same amount (from the perspective of the current account)
+        - Same payee (exact match)
+        - Same reference/narration (exact match)
+
+        We deliberately ignore postings structure since those can be edited
+        after import to fix mismatches.
+
+        This method is used by beangulp's deduplicate functionality.
+        """
+        # Only compare transactions
+        if not (isinstance(entry1, Transaction) and isinstance(entry2, Transaction)):
+            return False
+
+        # Must have same date
+        if entry1.date != entry2.date:
+            return False
+
+        print(f"Comparing {entry1} to {entry2}")
+
+        # Find the posting for our specific bank account in both transactions
+        bank_amount1 = None
+        bank_amount2 = None
+
+        for posting in entry1.postings:
+            if posting.account == self.importer_account and posting.units is not None:
+                bank_amount1 = posting.units
+                break
+
+        for posting in entry2.postings:
+            if posting.account == self.importer_account and posting.units is not None:
+                bank_amount2 = posting.units
+                break
+
+        print(f"Bank amounts: {bank_amount1} vs {bank_amount2}")
+
+        # Both transactions must have a posting for our bank account
+        if bank_amount1 is None or bank_amount2 is None:
+            return False
+
+        if bank_amount1.currency != bank_amount2.currency:
+            return False
+
+        if bank_amount1 == bank_amount2:
+            print(f"\n\nFOUND MATCH {bank_amount1} == {bank_amount2}\n\n")
+
+        payee1 = entry1.payee or ""
+        payee2 = entry2.payee or ""
+
+        # Must have same payee (exact match)
+        if payee1 != payee2:
+            print(f"Payees differ: {payee1} != {payee2}")
+            return False
+
+        # Must have same narration (exact match)
+        if entry1.narration != entry2.narration:
+            print(f"Narrations differ: {entry1.narration} != {entry2.narration}")
+            return False
+
+        # The bank account amounts must be identical
+        return bank_amount1 == bank_amount2
+
 
 @dataclass
 class DKBCsvImporter(BaseImporter):

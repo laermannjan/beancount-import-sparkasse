@@ -8,6 +8,8 @@ from decimal import Decimal
 import pytest
 from utils import fake_iban
 
+from beancount.core.data import Transaction, Posting, new_metadata, EMPTY_SET
+from beancount.core.amount import Amount
 from beancount_import_sparkasse.importers import SparkasseCSVCAMTImporter as sparkasse
 
 
@@ -160,3 +162,400 @@ def test_extract(csv_file):
     assert len(txns[0].postings) == 1
     assert txns[0].postings[0].units.number == Decimal("1.23")
     assert txns[0].postings[0].units.currency == currency
+
+
+def create_test_transaction(date_str: str, amount: str, payee: str, narration: str, filename: str = "test.csv", lineno: int = 1):
+    """Create a test transaction for deduplication testing."""
+    return Transaction(
+        meta=new_metadata(filename=filename, lineno=lineno),
+        date=datetime.strptime(date_str, "%Y-%m-%d").date(),
+        flag="*",
+        payee=payee,
+        narration=narration,
+        tags=EMPTY_SET,
+        links=EMPTY_SET,
+        postings=[
+            Posting(
+                account="Assets:DE:Sparkasse:Giro",
+                units=Amount(number=Decimal(amount), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            )
+        ]
+    )
+
+
+def test_deduplication_identical_transactions():
+    """Test that identical transactions are considered duplicates."""
+    importer = sparkasse(
+        iban="DE01234567890123456789",
+        importer_account="Assets:DE:Sparkasse:Giro"
+    )
+    
+    # Create two identical transactions
+    txn1 = create_test_transaction(
+        date_str="2023-01-15",
+        amount="-10.50", 
+        payee="AMAZON EU S.A.R.L.",
+        narration="Online purchase"
+    )
+    
+    txn2 = create_test_transaction(
+        date_str="2023-01-15",
+        amount="-10.50",
+        payee="AMAZON EU S.A.R.L.",
+        narration="Online purchase",
+        filename="test2.csv",
+        lineno=2
+    )
+    
+    # Test if they are considered duplicates
+    result = importer.cmp(txn1, txn2)
+    assert result, "Identical transactions should be considered duplicates"
+
+
+def test_deduplication_different_amounts():
+    """Test that transactions with different amounts are not duplicates."""
+    importer = sparkasse(
+        iban="DE01234567890123456789",
+        importer_account="Assets:DE:Sparkasse:Giro"
+    )
+    
+    txn1 = create_test_transaction(
+        date_str="2023-01-15",
+        amount="-10.50", 
+        payee="AMAZON EU S.A.R.L.",
+        narration="Online purchase"
+    )
+    
+    txn2 = create_test_transaction(
+        date_str="2023-01-15",
+        amount="-10.51",  # Different amount
+        payee="AMAZON EU S.A.R.L.",
+        narration="Online purchase"
+    )
+    
+    result = importer.cmp(txn1, txn2)
+    assert not result, "Transactions with different amounts should not be duplicates"
+
+
+def test_deduplication_different_dates():
+    """Test that transactions with different dates are not duplicates."""
+    importer = sparkasse(
+        iban="DE01234567890123456789",
+        importer_account="Assets:DE:Sparkasse:Giro"
+    )
+    
+    txn1 = create_test_transaction(
+        date_str="2023-01-15",
+        amount="-10.50",
+        payee="AMAZON EU S.A.R.L.",
+        narration="Online purchase"
+    )
+    
+    txn2 = create_test_transaction(
+        date_str="2023-01-16",  # Different date
+        amount="-10.50",
+        payee="AMAZON EU S.A.R.L.",
+        narration="Online purchase"
+    )
+    
+    result = importer.cmp(txn1, txn2)
+    assert not result, "Transactions with different dates should not be duplicates"
+
+
+def test_deduplication_different_payee():
+    """Test that transactions with different payees are not duplicates."""
+    importer = sparkasse(
+        iban="DE01234567890123456789",
+        importer_account="Assets:DE:Sparkasse:Giro"
+    )
+    
+    txn1 = create_test_transaction(
+        date_str="2023-01-15",
+        amount="-10.50",
+        payee="AMAZON EU S.A.R.L.",
+        narration="Online purchase"
+    )
+    
+    txn2 = create_test_transaction(
+        date_str="2023-01-15",
+        amount="-10.50",
+        payee="GOOGLE PAYMENTS",  # Different payee
+        narration="Online purchase"
+    )
+    
+    result = importer.cmp(txn1, txn2)
+    assert not result, "Transactions with different payees should not be duplicates"
+
+
+def test_deduplication_different_narration():
+    """Test that transactions with different narrations are not duplicates."""
+    importer = sparkasse(
+        iban="DE01234567890123456789",
+        importer_account="Assets:DE:Sparkasse:Giro"
+    )
+    
+    txn1 = create_test_transaction(
+        date_str="2023-01-15",
+        amount="-10.50",
+        payee="AMAZON EU S.A.R.L.",
+        narration="Online purchase"
+    )
+    
+    txn2 = create_test_transaction(
+        date_str="2023-01-15",
+        amount="-10.50",
+        payee="AMAZON EU S.A.R.L.",
+        narration="Different purchase"  # Different narration
+    )
+    
+    result = importer.cmp(txn1, txn2)
+    assert not result, "Transactions with different narrations should not be duplicates"
+
+
+def test_deduplication_with_multiple_postings():
+    """Test deduplication works when transactions have multiple postings."""
+    importer = sparkasse(
+        iban="DE01234567890123456789",
+        importer_account="Assets:DE:Sparkasse:Giro"
+    )
+    
+    # Create transaction with multiple postings
+    txn1 = Transaction(
+        meta=new_metadata(filename="test1.csv", lineno=1),
+        date=datetime.strptime("2023-01-15", "%Y-%m-%d").date(),
+        flag="*",
+        payee="AMAZON EU S.A.R.L.",
+        narration="Online purchase",
+        tags=EMPTY_SET,
+        links=EMPTY_SET,
+        postings=[
+            Posting(
+                account="Assets:DE:Sparkasse:Giro",
+                units=Amount(number=Decimal("-10.50"), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            ),
+            Posting(
+                account="Expenses:Shopping",
+                units=Amount(number=Decimal("10.50"), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            )
+        ]
+    )
+    
+    # Create similar transaction with different second posting
+    txn2 = Transaction(
+        meta=new_metadata(filename="test2.csv", lineno=2),
+        date=datetime.strptime("2023-01-15", "%Y-%m-%d").date(),
+        flag="*",
+        payee="AMAZON EU S.A.R.L.",
+        narration="Online purchase",
+        tags=EMPTY_SET,
+        links=EMPTY_SET,
+        postings=[
+            Posting(
+                account="Assets:DE:Sparkasse:Giro",
+                units=Amount(number=Decimal("-10.50"), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            ),
+            Posting(
+                account="Expenses:Books",  # Different expense account
+                units=Amount(number=Decimal("10.50"), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            )
+        ]
+    )
+    
+    result = importer.cmp(txn1, txn2)
+    assert result, "Transactions should be duplicates despite different posting structure"
+
+
+def test_deduplication_non_transactions():
+    """Test that non-transaction entries are not considered duplicates."""
+    importer = sparkasse(
+        iban="DE01234567890123456789",
+        importer_account="Assets:DE:Sparkasse:Giro"
+    )
+    
+    from beancount.core.data import Balance
+    
+    # Create a balance entry
+    balance = Balance(
+        meta=new_metadata(filename="test.csv", lineno=1),
+        date=datetime.strptime("2023-01-15", "%Y-%m-%d").date(),
+        account="Assets:DE:Sparkasse:Giro",
+        amount=Amount(number=Decimal("100.00"), currency="EUR"),
+        tolerance=None,
+        diff_amount=None,
+    )
+    
+    txn = create_test_transaction(
+        date_str="2023-01-15",
+        amount="-10.50",
+        payee="AMAZON EU S.A.R.L.",
+        narration="Online purchase"
+    )
+    
+    result = importer.cmp(balance, txn)
+    assert not result, "Balance and transaction should not be considered duplicates"
+
+
+def test_deduplication_different_posting_counts():
+    """Test that transactions with different numbers of postings can still be duplicates."""
+    importer = sparkasse(
+        iban="DE01234567890123456789",
+        importer_account="Assets:DE:Sparkasse:Giro"
+    )
+    
+    # Transaction with single posting (only bank account)
+    txn1 = Transaction(
+        meta=new_metadata(filename="test1.csv", lineno=1),
+        date=datetime.strptime("2023-01-15", "%Y-%m-%d").date(),
+        flag="*",
+        payee="AMAZON EU S.A.R.L.",
+        narration="Online purchase",
+        tags=EMPTY_SET,
+        links=EMPTY_SET,
+        postings=[
+            Posting(
+                account="Assets:DE:Sparkasse:Giro",
+                units=Amount(number=Decimal("-25.99"), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            )
+        ]
+    )
+    
+    # Transaction with multiple postings (bank account + expense accounts)
+    txn2 = Transaction(
+        meta=new_metadata(filename="test2.csv", lineno=2),
+        date=datetime.strptime("2023-01-15", "%Y-%m-%d").date(),
+        flag="*",
+        payee="AMAZON EU S.A.R.L.",
+        narration="Online purchase",
+        tags=EMPTY_SET,
+        links=EMPTY_SET,
+        postings=[
+            Posting(
+                account="Assets:DE:Sparkasse:Giro",
+                units=Amount(number=Decimal("-25.99"), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            ),
+            Posting(
+                account="Expenses:Books",
+                units=Amount(number=Decimal("15.99"), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            ),
+            Posting(
+                account="Expenses:Shipping",
+                units=Amount(number=Decimal("10.00"), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            )
+        ]
+    )
+    
+    result = importer.cmp(txn1, txn2)
+    assert result, "Transactions should be duplicates despite different posting counts"
+
+
+def test_deduplication_same_total_different_structure():
+    """Test that transactions with same total but different posting structure are duplicates."""
+    importer = sparkasse(
+        iban="DE01234567890123456789",
+        importer_account="Assets:DE:Sparkasse:Giro"
+    )
+    
+    # Transaction structured as: bank -50, expense +50
+    txn1 = Transaction(
+        meta=new_metadata(filename="test1.csv", lineno=1),
+        date=datetime.strptime("2023-01-15", "%Y-%m-%d").date(),
+        flag="*",
+        payee="GROCERY STORE",
+        narration="Weekly shopping",
+        tags=EMPTY_SET,
+        links=EMPTY_SET,
+        postings=[
+            Posting(
+                account="Assets:DE:Sparkasse:Giro",
+                units=Amount(number=Decimal("-50.00"), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            ),
+            Posting(
+                account="Expenses:Groceries",
+                units=Amount(number=Decimal("50.00"), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            )
+        ]
+    )
+    
+    # Transaction structured as: bank -50, expense1 +30, expense2 +20  
+    txn2 = Transaction(
+        meta=new_metadata(filename="test2.csv", lineno=2),
+        date=datetime.strptime("2023-01-15", "%Y-%m-%d").date(),
+        flag="*",
+        payee="GROCERY STORE",
+        narration="Weekly shopping",
+        tags=EMPTY_SET,
+        links=EMPTY_SET,
+        postings=[
+            Posting(
+                account="Assets:DE:Sparkasse:Giro",
+                units=Amount(number=Decimal("-50.00"), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            ),
+            Posting(
+                account="Expenses:Food",
+                units=Amount(number=Decimal("30.00"), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            ),
+            Posting(
+                account="Expenses:Household",
+                units=Amount(number=Decimal("20.00"), currency="EUR"),
+                cost=None,
+                price=None,
+                flag=None,
+                meta=None,
+            )
+        ]
+    )
+    
+    result = importer.cmp(txn1, txn2)
+    assert result, "Transactions should be duplicates when bank amount and totals match"
